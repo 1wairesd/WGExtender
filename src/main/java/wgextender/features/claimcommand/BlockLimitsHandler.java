@@ -21,6 +21,11 @@ import com.sk89q.wepif.PermissionsResolverManager;
 import com.sk89q.worldedit.IncompleteRegionException;
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.regions.Region;
+import net.luckperms.api.LuckPermsProvider;
+import net.luckperms.api.model.group.Group;
+import net.luckperms.api.model.user.User;
+import net.luckperms.api.query.Flag;
+import net.luckperms.api.query.QueryOptions;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -33,7 +38,10 @@ import wgextender.utils.Comparison;
 import wgextender.utils.WEUtils;
 
 import java.math.BigInteger;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -92,8 +100,10 @@ public final class BlockLimitsHandler extends ConfigurableListenerBase<Configura
 	 * @see #refreshBlockLimit(Player)
 	 */
 	public @NotNull BigInteger calculateBlockLimit(@NotNull OfflinePlayer player) {
-		String[] groups = PermissionsResolverManager.getInstance().getGroups(player);
-		if (groups.length == 0) {
+		Set<String> groups = new HashSet<>();
+		Collections.addAll(groups, PermissionsResolverManager.getInstance().getGroups(player));
+		addLuckPermsGroups(player, groups);
+		if (groups.isEmpty()) {
 			return config.defaultLimit();
 		}
 		BigInteger maxBlocks = BigInteger.ZERO;
@@ -101,6 +111,34 @@ public final class BlockLimitsHandler extends ConfigurableListenerBase<Configura
 			maxBlocks = maxBlocks.max(config.limits().getOrDefault(group, BigInteger.ZERO));
 		}
 		return maxBlocks;
+	}
+
+	/**
+	 * Adds every group the player is a member of according to LuckPerms, including
+	 * groups inherited through the inheritance tree. This makes ranks that exist only
+	 * via inheritance (e.g. a rank inheriting another rank) resolve their block limit,
+	 * instead of falling back to zero just because their direct group is not listed in
+	 * the config. Silently does nothing when LuckPerms is absent.
+	 */
+	private void addLuckPermsGroups(@NotNull OfflinePlayer player, @NotNull Set<String> groups) {
+		try {
+			User user = LuckPermsProvider.get().getUserManager().getUser(player.getUniqueId());
+			if (user == null) {
+				return;
+			}
+			QueryOptions options = user.getQueryOptions();
+			if (options == null) {
+				return;
+			}
+			if (!options.flag(Flag.RESOLVE_INHERITANCE)) {
+				options = options.toBuilder().flag(Flag.RESOLVE_INHERITANCE, true).build();
+			}
+			for (Group group : user.getInheritedGroups(options)) {
+				groups.add(group.getName());
+			}
+		} catch (Throwable ignored) {
+			// LuckPerms not installed or lookup failed; the WEPIF groups are used instead
+		}
 	}
 
 	public @NotNull BlockLimitsHandler.EvaluationResult evaluateResult(@NotNull Player player) {
@@ -151,7 +189,7 @@ public final class BlockLimitsHandler extends ConfigurableListenerBase<Configura
 						config.minimalVertical()
 				);
 			}
-			BigInteger maxBlocks = cachedBlockLimit(player);
+			BigInteger maxBlocks = refreshBlockLimit(player);
 			if (is(volume, Comparison.ABOVE, maxBlocks)) {
 				return new EvaluationResult(
 						ResultType.DENY_MAX_VOLUME,
